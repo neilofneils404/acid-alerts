@@ -16,8 +16,8 @@ function demoEnabled(settings) {
 }
 
 function scenes(atlas) {
-  var cuyahogaCounty = geomFromAtlas(atlas, ["OHC035"], "zone")
-  var watchCounties = geomFromAtlas(atlas, ["OHC035", "OHC093"], "zone") || cuyahogaCounty
+  var cuyahogaCounty = geomFromAtlas(atlas, ["OHC035"])
+  var watchCounties = geomFromAtlas(atlas, ["OHC035", "OHC093"]) || cuyahogaCounty
   return [
     scene("tornado-warning", "Tornado Warning", [
       alert("Tornado Warning", "Extreme", "Immediate", "Observed",
@@ -154,7 +154,7 @@ function alert(event, severity, urgency, certainty, instruction, area, hours, ge
   }
 }
 
-function geomFromAtlas(atlas, ids, kind) {
+function geomFromAtlas(atlas, ids) {
   if (!atlas || !ids || ids.length === 0) return null
   var polygons = []
   for (var i = 0; i < ids.length; i++) {
@@ -245,6 +245,7 @@ function squall() {
 
 if (typeof module !== "undefined" && module.exports) {
   module.exports = {
+    CLEVELAND: CLEVELAND,
     demoEnabled: demoEnabled,
     scenes: scenes
   }

@@ -33,10 +33,11 @@ Panel {
   }
 
   function open() {
+    scroller.contentY = 0
     root.controller.show()
     if (root.service) {
       root.service.reloadLocation()
-      root.service.refresh()
+      if (!root.service.outsideCoverage) root.service.refresh()
     }
     Qt.callLater(function() {
       if (root.opened) setCenterHoverRevealSuppressed(true)
@@ -140,15 +141,23 @@ Panel {
       onCloseRequested: root.close()
       onTabRequested: function(direction) { root.switchPanel(direction) }
       onMoveRequested: function(dx, dy) {
-        if (dx !== 0 && root.service.demoMode) root.service.moveDemo(dx)
+        if (dx !== 0 && root.service.demoMode) {
+          root.service.moveDemo(dx)
+          scroller.contentY = 0
+        }
         if (dy !== 0) root.service.moveSelection(dy)
       }
       onActivateRequested: root.service.refresh()
       onTextKey: function(t) {
         if (t === "r" || t === "R") root.service.refresh()
         else if (t === "f" || t === "F") root.toggleFilters()
-        else if (t === "[") root.service.moveDemo(-1)
-        else if (t === "]") root.service.moveDemo(1)
+        else if (t === "[") {
+          root.service.moveDemo(-1)
+          scroller.contentY = 0
+        } else if (t === "]") {
+          root.service.moveDemo(1)
+          scroller.contentY = 0
+        }
       }
 
       Flickable {
@@ -221,9 +230,9 @@ Panel {
             width: parent.width
             mapHeight: root.mapPixels
             layers: root.service.mapLayers
-            focusRings: root.service.selected && root.service.selected.rings ? root.service.selected.rings : []
-            userLat: Number(root.service.location.latitude)
-            userLon: Number(root.service.location.longitude)
+            focusRings: root.service.focusRings
+            userLat: root.service.mapLat
+            userLon: root.service.mapLon
             ink: root.contentForeground
             paper: Commons.Color.popups.background
             mark: root.contentAccent
@@ -397,30 +406,30 @@ Panel {
               width: parent.width
               label: "Warnings"
               description: "Default on. Includes follow-up statements and civil emergencies."
-              checked: Model.parseBoolSetting(setting("showWarnings", true), true)
+              checked: root.service.filter.warnings
               foreground: root.contentForeground
               fontFamily: root.contentFontFamily
-              onClicked: root.setClass("showWarnings", !Model.parseBoolSetting(setting("showWarnings", true), true))
+              onClicked: root.setClass("showWarnings", !root.service.filter.warnings)
             }
 
             Toggle {
               width: parent.width
               label: "Watches"
               description: "Conditions are favorable. Off until you turn them on."
-              checked: Model.parseBoolSetting(setting("showWatches", false), false)
+              checked: root.service.filter.watches
               foreground: root.contentForeground
               fontFamily: root.contentFontFamily
-              onClicked: root.setClass("showWatches", !Model.parseBoolSetting(setting("showWatches", false), false))
+              onClicked: root.setClass("showWatches", !root.service.filter.watches)
             }
 
             Toggle {
               width: parent.width
               label: "Advisories"
               description: "Fog, heat, SPS, and other lower-tier products."
-              checked: Model.parseBoolSetting(setting("showAdvisories", false), false)
+              checked: root.service.filter.advisories
               foreground: root.contentForeground
               fontFamily: root.contentFontFamily
-              onClicked: root.setClass("showAdvisories", !Model.parseBoolSetting(setting("showAdvisories", false), false))
+              onClicked: root.setClass("showAdvisories", !root.service.filter.advisories)
             }
 
             Text {

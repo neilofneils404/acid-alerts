@@ -61,9 +61,17 @@ Item {
   property double lastSuccessMs: 0
   property string seenWritten: ""
   property double seenWrittenMs: 0
+  property int fetchToken: 0
+  property int activeFetchToken: 0
+  property bool fetchRetryPending: false
+  property int zoneToken: 0
+  property int activeZoneToken: 0
+  property bool zoneRetryPending: false
 
   readonly property var location: Model.parseLocation(root.locationRaw, root.settings)
   readonly property bool located: Model.hasCoordinates(location)
+  readonly property real mapLat: demoMode ? Demo.CLEVELAND.lat : (located ? Number(location.latitude) : NaN)
+  readonly property real mapLon: demoMode ? Demo.CLEVELAND.lon : (located ? Number(location.longitude) : NaN)
   readonly property string locationKey: located
     ? String(location.latitude) + "," + String(location.longitude)
     : ""
@@ -102,8 +110,14 @@ Item {
     return "Acid Alerts · " + root.heroMeta()
   }
   readonly property var mapLayers: Model.mapLayers(alerts, selected ? selected.id : "")
-  // Outlines are attached to the alert in place as zones arrive. Reading
-  // `alerts`, which is replaced each time, keeps this caption current.
+  readonly property var focusRings: {
+    var list = root.alerts
+    var current = root.selected
+    if (!current || !list || !current.rings) return []
+    return current.rings
+  }
+  // Outlines are attached to the alert as zones arrive. Reading `alerts`
+  // keeps this caption current.
   readonly property string footprintCaption: {
     var list = root.alerts
     var current = root.selected
@@ -146,7 +160,15 @@ Item {
       root.fetchError = ""
       return
     }
-    if (fetchProc.running || root.fetchInFlight) return
+    if (root.fetchInFlight) return
+    if (fetchProc.running) {
+      root.fetchRetryPending = true
+      return
+    }
+    root.fetchRetryPending = false
+    root.fetchToken += 1
+    root.activeFetchToken = root.fetchToken
+    fetchProc.requestToken = root.fetchToken
     root.requestGeneration = root.fetchGeneration
     root.responseBody = ""
     root.responseReady = false
@@ -169,10 +191,12 @@ Item {
   function abandonFetch() {
     if (!root.fetchInFlight) return
     root.fetchInFlight = false
+    root.activeFetchToken = -1
     root.responseBody = ""
     if (fetchProc.running) fetchProc.running = false
     if (root.requestGeneration !== root.fetchGeneration) {
-      Qt.callLater(root.refresh)
+      if (fetchProc.running) root.fetchRetryPending = true
+      else Qt.callLater(root.refresh)
       return
     }
     root.fetchError = "NWS check did not finish"
@@ -182,11 +206,13 @@ Item {
   function abandonZoneFetch() {
     if (!root.zoneFetchInFlight) return
     root.zoneFetchInFlight = false
+    root.activeZoneToken = -1
     root.zoneResponseBody = ""
     if (zoneProc.running) zoneProc.running = false
     if (root.zoneRequestGeneration === root.zoneGeneration)
       root.zoneFailures = Model.noteZoneFailure(root.zoneFailures, root.zoneFetchUrl, Date.now())
-    Qt.callLater(root.pumpZones)
+    if (zoneProc.running) root.zoneRetryPending = true
+    else Qt.callLater(root.pumpZones)
   }
 
   // Checks can stop landing without any of them failing, such as across a
@@ -311,7 +337,8 @@ Item {
     var loaded = Model.parseSeen(raw)
     if (root.seen) {
       for (var key in root.seen) {
-        if (loaded[key] === undefined || Model.seenTime(root.seen[key]) > Model.seenTime(loaded[key]))
+        if (!Model.own(root.seen, key)) continue
+        if (!Model.own(loaded, key) || Model.seenTime(root.seen[key]) > Model.seenTime(loaded[key]))
           loaded[key] = root.seen[key]
       }
     }
@@ -322,14 +349,12 @@ Item {
 
   function applyVisible() {
     var source = root.incomingAlerts || []
+    var hadVisible = !root.demoMode && Model.filterAlerts(source, root.filter).length > 0
     if (root.fetchError !== "" && !root.demoMode) {
-      var live = Model.unexpired(source, Date.now())
-      root.heldExpired = live.length === 0 && source.length > 0
-      source = live
-    } else {
-      root.heldExpired = false
+      source = Model.unexpired(source, Date.now())
     }
     var next = root.demoMode ? source : Model.filterAlerts(source, root.filter)
+    root.heldExpired = root.fetchError !== "" && !root.demoMode && hadVisible && next.length === 0
     var keep = 0
     if (root.selectedId !== "") {
       for (var i = 0; i < next.length; i++) {
@@ -359,10 +384,18 @@ Item {
 
   function pumpZones() {
     if (root.demoMode) return
-    if (zoneProc.running || root.zoneFetchInFlight) return
+    if (root.zoneFetchInFlight) return
     if (root.zoneQueue.length === 0) return
+    if (zoneProc.running) {
+      root.zoneRetryPending = true
+      return
+    }
     var url = root.zoneQueue[0]
     root.zoneQueue = root.zoneQueue.slice(1)
+    root.zoneRetryPending = false
+    root.zoneToken += 1
+    root.activeZoneToken = root.zoneToken
+    zoneProc.requestToken = root.zoneToken
     root.zoneFetchUrl = url
     root.zoneRequestGeneration = root.zoneGeneration
     root.zoneResponseBody = ""
@@ -405,7 +438,19 @@ Item {
     for (var key in root.zoneCache) nextCache[key] = root.zoneCache[key]
     nextCache[root.zoneFetchUrl] = rings
     root.zoneCache = nextCache
-    var next = root.incomingAlerts.slice()
+    var next = []
+    for (var i = 0; i < root.incomingAlerts.length; i++) {
+      var item = root.incomingAlerts[i]
+      if (!item || typeof item !== "object") {
+        next.push(item)
+        continue
+      }
+      var copy = {}
+      for (var field in item) {
+        if (Model.own(item, field)) copy[field] = item[field]
+      }
+      next.push(copy)
+    }
     Model.attachZoneRings(next, root.zoneCache)
     root.incomingAlerts = next
     root.applyVisible()
@@ -573,7 +618,7 @@ Item {
 
   FileView {
     id: zonesFile
-    path: Qt.resolvedUrl("demo/zones.json").toString().replace(/^file:\/\//, "")
+    path: decodeURIComponent(Qt.resolvedUrl("demo/zones.json").toString().replace(/^file:\/\//, ""))
     watchChanges: false
     printErrors: false
     onLoaded: root.zoneAtlas = Model.parseZoneAtlas(text())
@@ -649,15 +694,24 @@ Item {
 
   Process {
     id: zoneProc
+    property int requestToken: 0
     stdout: StdioCollector {
       waitForEnd: true
       onStreamFinished: {
+        if (zoneProc.requestToken !== root.activeZoneToken) return
         root.zoneResponseBody = text
         root.zoneResponseReady = true
         root.finishZoneFetch()
       }
     }
     onExited: function(exitCode) {
+      if (zoneProc.requestToken !== root.activeZoneToken) {
+        if (root.zoneRetryPending) {
+          root.zoneRetryPending = false
+          Qt.callLater(root.pumpZones)
+        }
+        return
+      }
       root.zoneRequestExitCode = exitCode
       root.zoneRequestExited = true
       root.finishZoneFetch()
@@ -666,15 +720,24 @@ Item {
 
   Process {
     id: fetchProc
+    property int requestToken: 0
     stdout: StdioCollector {
       waitForEnd: true
       onStreamFinished: {
+        if (fetchProc.requestToken !== root.activeFetchToken) return
         root.responseBody = text
         root.responseReady = true
         root.finishFetch()
       }
     }
     onExited: function(exitCode) {
+      if (fetchProc.requestToken !== root.activeFetchToken) {
+        if (root.fetchRetryPending) {
+          root.fetchRetryPending = false
+          Qt.callLater(root.refresh)
+        }
+        return
+      }
       root.requestExitCode = exitCode
       root.requestExited = true
       root.finishFetch()

@@ -113,6 +113,11 @@ var EVENT_ICON = {
   "Coastal Flood Warning": "",
   "Coastal Flood Watch": "",
   "Coastal Flood Advisory": "",
+  "Coastal Flood Statement": "",
+  "Lakeshore Flood Warning": "",
+  "Lakeshore Flood Watch": "",
+  "Lakeshore Flood Advisory": "",
+  "Lakeshore Flood Statement": "",
   "Storm Surge Warning": "",
   "Storm Surge Watch": "",
   "Hurricane Warning": "",
@@ -160,6 +165,8 @@ var EVENT_ICON = {
   "Special Marine Warning": "",
   "Gale Warning": "",
   "Tsunami Warning": "",
+  "Tsunami Watch": "",
+  "Tsunami Advisory": "",
   "Special Weather Statement": "",
   "Air Quality Alert": ""
 }
@@ -346,6 +353,7 @@ function normalizeAlert(feature) {
   var rings = flattenPolygons(polygons)
   var kind = String(properties.geometryKind || "")
   if (kind === "" && rings.length > 0) kind = "polygon"
+  var allZones = allZoneUrls(properties)
   return {
     id: id,
     event: event,
@@ -367,8 +375,8 @@ function normalizeAlert(feature) {
     threat: threatRank(properties),
     rings: rings,
     polygons: polygons,
-    zoneUrls: extractZoneUrls(properties),
-    zoneTotal: allZoneUrls(properties).length,
+    zoneUrls: allZones.slice(0, ZONE_LIMIT),
+    zoneTotal: allZones.length,
     zonesDrawn: 0,
     references: extractReferences(properties),
     geometryKind: kind
@@ -413,12 +421,13 @@ function eventIcon(event) {
   if (own(EVENT_ICON, event)) return EVENT_ICON[event]
   var text = String(event || "").toLowerCase()
   if (text.indexOf("tornado") !== -1) return ""
-  if (text.indexOf("hurricane") !== -1 || text.indexOf("tropical") !== -1) return ""
+  if (text.indexOf("hurricane") !== -1 || text.indexOf("tropical") !== -1 || text.indexOf("tsunami") !== -1) return ""
   if (text.indexOf("thunder") !== -1) return ""
   if (text.indexOf("blizzard") !== -1) return ""
   if (/\bice\b/.test(text) || text.indexOf("freezing rain") !== -1) return ""
   if (text.indexOf("snow") !== -1 || text.indexOf("winter") !== -1) return ""
-  if (text.indexOf("flood") !== -1) return ""
+  if (text.indexOf("flash flood") !== -1) return ""
+  if (text.indexOf("flood") !== -1) return ""
   if (text.indexOf("heat") !== -1) return ""
   if (text.indexOf("wind") !== -1) return ""
   if (text.indexOf("dust") !== -1) return ""
@@ -549,12 +558,16 @@ function compareAlerts(a, b) {
   if (b.rank !== a.rank) return b.rank - a.rank
   if (b.urgencyRank !== a.urgencyRank) return b.urgencyRank - a.urgencyRank
   // Offices in different time zones write different UTC offsets, so compare
-  // instants and not text.
+  // instants and not text. Known expirations sort ahead of missing ones.
   var aEnds = Date.parse(a.expires || "")
   var bEnds = Date.parse(b.expires || "")
-  if (isFinite(aEnds) && isFinite(bEnds) && aEnds !== bEnds) return aEnds < bEnds ? -1 : 1
+  var aOk = isFinite(aEnds)
+  var bOk = isFinite(bEnds)
+  if (aOk !== bOk) return aOk ? -1 : 1
+  if (aOk && aEnds !== bEnds) return aEnds < bEnds ? -1 : 1
   if (a.event !== b.event) return a.event < b.event ? -1 : 1
-  return a.id < b.id ? -1 : 1
+  if (a.id !== b.id) return a.id < b.id ? -1 : 1
+  return 0
 }
 
 function barLabel(alerts, vertical) {
@@ -702,6 +715,13 @@ function noticeUrgency(alert) {
 // the event (a watch upgraded to a warning) or raises the severity, the
 // urgency, or the damage threat. It is compared with the message it replaced
 // most recently, so a warning that eases and then worsens again still notifies.
+function seenSupersedes(candidate, current) {
+  if (candidate.at !== current.at) return candidate.at > current.at
+  if (Number(candidate.rank) !== Number(current.rank)) return Number(candidate.rank) > Number(current.rank)
+  if (Number(candidate.urgency) !== Number(current.urgency)) return Number(candidate.urgency) > Number(current.urgency)
+  return Number(candidate.threat) > Number(current.threat)
+}
+
 function continuesSeen(alert, seen) {
   if (!alert || !seen) return false
   var refs = alert.references || []
@@ -710,8 +730,7 @@ function continuesSeen(alert, seen) {
     if (!own(seen, refs[i])) continue
     var entry = seen[refs[i]]
     if (!entry || typeof entry !== "object" || !entry.event) continue
-    if (prior === null || entry.at > prior.at
-        || (entry.at === prior.at && Number(entry.rank) > Number(prior.rank))) prior = entry
+    if (prior === null || seenSupersedes(entry, prior)) prior = entry
   }
   if (prior === null) return false
   return prior.event === alert.event
@@ -895,8 +914,26 @@ function numericRing(points) {
   return ring
 }
 
+function wrapLon(lon) {
+  return lon < 0 ? lon + 360 : lon
+}
+
+function wrapPolygon(polygon) {
+  var out = []
+  for (var r = 0; r < polygon.length; r++) {
+    var ring = polygon[r]
+    var shifted = []
+    for (var p = 0; p < ring.length; p++) {
+      shifted.push([wrapLon(ring[p][0]), ring[p][1]])
+    }
+    out.push(shifted)
+  }
+  return out
+}
+
 function boundsFor(rings, userLat, userLon, pad) {
   var minLon = Infinity, minLat = Infinity, maxLon = -Infinity, maxLat = -Infinity
+  var sMinLon = Infinity, sMaxLon = -Infinity
   var found = false
   function include(lon, lat) {
     if (!isFinite(lon) || !isFinite(lat)) return
@@ -905,6 +942,9 @@ function boundsFor(rings, userLat, userLon, pad) {
     if (lat < minLat) minLat = lat
     if (lon > maxLon) maxLon = lon
     if (lat > maxLat) maxLat = lat
+    var shifted = wrapLon(lon)
+    if (shifted < sMinLon) sMinLon = shifted
+    if (shifted > sMaxLon) sMaxLon = shifted
   }
   if (rings) {
     for (var i = 0; i < rings.length; i++) {
@@ -912,8 +952,15 @@ function boundsFor(rings, userLat, userLon, pad) {
       for (var j = 0; j < ring.length; j++) include(ring[j][0], ring[j][1])
     }
   }
-  include(Number(userLon), Number(userLat))
+  var uLon = coordinate(userLon, 180)
+  var uLat = coordinate(userLat, 90)
+  if (uLon !== null && uLat !== null) include(uLon, uLat)
   if (!found) return null
+  var wrap = (maxLon - minLon) > 180 && (sMaxLon - sMinLon) < (maxLon - minLon)
+  if (wrap) {
+    minLon = sMinLon
+    maxLon = sMaxLon
+  }
   if (minLon === maxLon) {
     minLon -= 0.15
     maxLon += 0.15
@@ -922,14 +969,15 @@ function boundsFor(rings, userLat, userLon, pad) {
     minLat -= 0.15
     maxLat += 0.15
   }
-  var fraction = isFinite(Number(pad)) ? Number(pad) : 0.18
+  var fraction = pad !== null && pad !== undefined && pad !== "" && isFinite(Number(pad)) ? Number(pad) : 0.18
   var dLon = (maxLon - minLon) * fraction
   var dLat = (maxLat - minLat) * fraction
   return {
     minLon: minLon - dLon,
     minLat: minLat - dLat,
     maxLon: maxLon + dLon,
-    maxLat: maxLat + dLat
+    maxLat: maxLat + dLat,
+    wrap: wrap
   }
 }
 
@@ -964,7 +1012,9 @@ function frameFor(bounds, width, height) {
 function project(lon, lat, bounds, width, height) {
   var frame = frameFor(bounds, width, height)
   if (!frame) return null
-  var x = frame.ox + (Number(lon) * frame.scale - frame.x0) * frame.pixel
+  var lonVal = Number(lon)
+  if (bounds && bounds.wrap) lonVal = wrapLon(lonVal)
+  var x = frame.ox + (lonVal * frame.scale - frame.x0) * frame.pixel
   var y = frame.oy + (frame.y1 - Number(lat)) * frame.pixel
   if (!isFinite(x) || !isFinite(y)) return null
   return { x: x, y: y }
@@ -976,6 +1026,7 @@ function unproject(x, y, bounds, width, height) {
   var lon = (frame.x0 + (Number(x) - frame.ox) / frame.pixel) / frame.scale
   var lat = frame.y1 - (Number(y) - frame.oy) / frame.pixel
   if (!isFinite(lon) || !isFinite(lat)) return null
+  if (bounds && bounds.wrap && lon > 180) lon -= 360
   return { lon: lon, lat: lat }
 }
 
@@ -1023,9 +1074,12 @@ function pointInRings(lon, lat, rings) {
 function rasterCells(polygons, bounds, columns, rows) {
   var cells = []
   if (!bounds || columns < 1 || rows < 1 || !polygons) return cells
+  var frame = frameFor(bounds, columns, rows)
+  if (!frame || !(frame.pixel > 0)) return cells
+  var wrap = !!bounds.wrap
   var filled = {}
   for (var i = 0; i < polygons.length; i++) {
-    var polygon = polygons[i]
+    var polygon = wrap ? wrapPolygon(polygons[i]) : polygons[i]
     var outer = polygon && polygon[0]
     if (!outer || outer.length < 3) continue
     var minLon = Infinity, minLat = Infinity, maxLon = -Infinity, maxLat = -Infinity
@@ -1035,20 +1089,22 @@ function rasterCells(polygons, bounds, columns, rows) {
       if (outer[p][1] < minLat) minLat = outer[p][1]
       if (outer[p][1] > maxLat) maxLat = outer[p][1]
     }
-    var topLeft = project(minLon, maxLat, bounds, columns, rows)
-    var bottomRight = project(maxLon, minLat, bounds, columns, rows)
-    if (!topLeft || !bottomRight) continue
-    var col0 = Math.max(0, Math.floor(topLeft.x))
-    var col1 = Math.min(columns - 1, Math.floor(bottomRight.x))
-    var row0 = Math.max(0, Math.floor(topLeft.y))
-    var row1 = Math.min(rows - 1, Math.floor(bottomRight.y))
+    var x0 = frame.ox + (minLon * frame.scale - frame.x0) * frame.pixel
+    var x1 = frame.ox + (maxLon * frame.scale - frame.x0) * frame.pixel
+    var y0 = frame.oy + (frame.y1 - maxLat) * frame.pixel
+    var y1 = frame.oy + (frame.y1 - minLat) * frame.pixel
+    var col0 = Math.max(0, Math.floor(x0))
+    var col1 = Math.min(columns - 1, Math.floor(x1))
+    var row0 = Math.max(0, Math.floor(y0))
+    var row1 = Math.min(rows - 1, Math.floor(y1))
     var single = [polygon]
     for (var row = row0; row <= row1; row++) {
+      var lat = frame.y1 - (row + 0.5 - frame.oy) / frame.pixel
       for (var col = col0; col <= col1; col++) {
         var key = row * columns + col
         if (filled[key]) continue
-        var geo = unproject(col + 0.5, row + 0.5, bounds, columns, rows)
-        if (geo && pointInPolygons(geo.lon, geo.lat, single)) filled[key] = true
+        var lon = (frame.x0 + (col + 0.5 - frame.ox) / frame.pixel) / frame.scale
+        if (pointInPolygons(lon, lat, single)) filled[key] = true
       }
     }
   }
@@ -1069,6 +1125,7 @@ function mapLayers(alerts, selectedId) {
       rings: alert.rings,
       polygons: alert.polygons || [],
       rank: alert.rank,
+      urgent: leadUrgent(alert),
       kind: alert.geometryKind || "",
       selected: alert.id === selectedId
     })
@@ -1212,10 +1269,35 @@ function missingZoneUrls(alerts, cache, failures, nowMs) {
   return urls
 }
 
+function clipSegment(ax, ay, dx, dy, maxX, maxY) {
+  var t0 = 0
+  var t1 = 1
+  var p = [-dx, dx, -dy, dy]
+  var q = [ax, maxX - ax, ay, maxY - ay]
+  for (var i = 0; i < 4; i++) {
+    if (p[i] === 0) {
+      if (q[i] < 0) return null
+    } else {
+      var t = q[i] / p[i]
+      if (p[i] < 0) {
+        if (t > t1) return null
+        if (t > t0) t0 = t
+      } else {
+        if (t < t0) return null
+        if (t < t1) t1 = t
+      }
+    }
+  }
+  return { x0: ax + t0 * dx, y0: ay + t0 * dy, x1: ax + t1 * dx, y1: ay + t1 * dy }
+}
+
 function edgeCells(rings, bounds, columns, rows) {
   var cells = []
   var seen = {}
   if (!bounds || columns < 1 || rows < 1 || !rings) return cells
+  var frame = frameFor(bounds, columns, rows)
+  if (!frame) return cells
+  var wrap = !!bounds.wrap
   function add(col, row) {
     if (col < 0 || row < 0 || col >= columns || row >= rows) return
     var key = row * columns + col
@@ -1228,17 +1310,22 @@ function edgeCells(rings, bounds, columns, rows) {
     if (!ring || ring.length < 2) continue
     var points = []
     for (var j = 0; j < ring.length; j++) {
-      var projected = project(ring[j][0], ring[j][1], bounds, columns, rows)
-      if (projected) points.push(projected)
+      var lonVal = Number(ring[j][0])
+      if (wrap) lonVal = wrapLon(lonVal)
+      var x = frame.ox + (lonVal * frame.scale - frame.x0) * frame.pixel
+      var y = frame.oy + (frame.y1 - Number(ring[j][1])) * frame.pixel
+      if (isFinite(x) && isFinite(y)) points.push({ x: x, y: y })
     }
     for (var p = 0; p < points.length; p++) {
       var a = points[p]
       var b = points[(p + 1) % points.length]
-      var dx = b.x - a.x
-      var dy = b.y - a.y
-      var steps = Math.max(Math.abs(dx), Math.abs(dy), 1)
+      var clipped = clipSegment(a.x, a.y, b.x - a.x, b.y - a.y, columns, rows)
+      if (!clipped) continue
+      var dx = clipped.x1 - clipped.x0
+      var dy = clipped.y1 - clipped.y0
+      var steps = Math.ceil(Math.max(Math.abs(dx), Math.abs(dy), 1))
       for (var s = 0; s <= steps; s++) {
-        add(Math.floor(a.x + dx * (s / steps)), Math.floor(a.y + dy * (s / steps)))
+        add(Math.floor(clipped.x0 + dx * (s / steps)), Math.floor(clipped.y0 + dy * (s / steps)))
       }
     }
   }
@@ -1274,6 +1361,7 @@ if (typeof module !== "undefined" && module.exports) {
     responseTooLarge: responseTooLarge,
     zoneByteLimit: zoneByteLimit,
     coordinate: coordinate,
+    own: own,
     threatRank: threatRank,
     seenSignature: seenSignature,
     zoneRetryDelayMs: zoneRetryDelayMs,

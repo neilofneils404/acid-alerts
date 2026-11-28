@@ -38,8 +38,10 @@ Item {
   onPaperChanged: canvas.requestPaint()
   onMarkChanged: canvas.requestPaint()
   onWarningChanged: canvas.requestPaint()
+  onCellChanged: canvas.requestPaint()
   onWidthChanged: canvas.requestPaint()
   onHeightChanged: canvas.requestPaint()
+  onVisibleChanged: if (visible) canvas.requestPaint()
 
   function collectRings() {
     var rings = []
@@ -53,7 +55,7 @@ Item {
 
   function fillColor(layer) {
     if (!layer) return root.ink
-    if (layer.selected) return layer.rank >= 3 ? root.warning : root.mark
+    if (layer.selected) return (layer.urgent || layer.rank >= 3) ? root.warning : root.mark
     return root.ink
   }
 
@@ -94,8 +96,15 @@ Item {
       }
 
       var list = root.layers || []
-      for (var i = 0; i < list.length; i++) {
-        var layer = list[i]
+      var ordered = []
+      for (var u = 0; u < list.length; u++) {
+        if (list[u] && !list[u].selected) ordered.push(list[u])
+      }
+      for (var s = 0; s < list.length; s++) {
+        if (list[s] && list[s].selected) ordered.push(list[s])
+      }
+      for (var i = 0; i < ordered.length; i++) {
+        var layer = ordered[i]
         var cells = Model.rasterCells(layer.polygons || [], root.bounds, columns, rows)
         var color = root.fillColor(layer)
         var alpha = layer.selected ? 0.55 : 0.22
@@ -119,6 +128,9 @@ Item {
       if (!point) return
       var px = Math.floor(point.x) * cell
       var py = Math.floor(point.y) * cell
+      ctx.fillStyle = root.paper
+      ctx.fillRect(px - cell - 1, py - 1, cell * 3 + 1, cell + 1)
+      ctx.fillRect(px - 1, py - cell - 1, cell + 1, cell * 3 + 1)
       ctx.fillStyle = root.mark
       ctx.fillRect(px - cell, py, cell * 3 - 1, cell - 1)
       ctx.fillRect(px, py - cell, cell - 1, cell * 3 - 1)

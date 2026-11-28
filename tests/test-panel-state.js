@@ -33,6 +33,8 @@ function panel(options = {}) {
     seenHydrated: false, notifyWhenReady: false, zoneGeneration: 0, zoneRequestGeneration: 0,
     seen: {}, zoneFailures: {}, zoneFetchUrl: '', unreadableCount: 0, lastSuccessMs: 0,
     seenWritten: '', seenWrittenMs: 0, outsideCoverage: false, refreshMs: 60000,
+    fetchToken: 0, activeFetchToken: 0, fetchRetryPending: false,
+    zoneToken: 0, activeZoneToken: 0, zoneRetryPending: false,
     notices: [], writes: [],
   }
   Object.defineProperties(root, {
@@ -469,4 +471,75 @@ for (const file of ['BarWidget.qml', 'Panel.qml']) {
   const view = fs.readFileSync(path.join(__dirname, '..', file), 'utf8')
   assert.doesNotMatch(view, /\bProcess\s*\{|execDetached|FileView\s*\{/, file)
 }
+
+// applyZonePayload clones alerts so QML bindings on `selected` re-evaluate as zones load.
+const zoneReactivity = panel()
+zoneReactivity.pumpZones = () => {}
+zoneReactivity.zoneFetchUrl = zoneUrl
+const initialAlert = Model.normalizeAlert({ properties: { id: 'react', event: 'Hurricane Warning', severity: 'Extreme', affectedZones: [zoneUrl] } })
+zoneReactivity.incomingAlerts = [initialAlert]
+zoneReactivity.filter = Model.parseFilter({})
+zoneReactivity.applyVisible()
+const beforeRef = zoneReactivity.selected
+zoneReactivity.applyZonePayload(fs.readFileSync(path.join(__dirname, 'nws-zone-geometry-collection.json'), 'utf8'))
+assert.notStrictEqual(zoneReactivity.selected, beforeRef)
+assert.ok(zoneReactivity.selected.rings.length > 0)
+
+// Outage expiration tracks visible (filtered) alerts, not hidden ones.
+const mixedOutage = panel()
+mixedOutage.filter = Model.parseFilter({})
+mixedOutage.incomingAlerts = [
+  Model.normalizeAlert({ properties: { id: 'w', event: 'Tornado Warning', severity: 'Extreme', expires: '2000-01-01T00:00:00Z' } }),
+  Model.normalizeAlert({ properties: { id: 'a', event: 'Flood Advisory', severity: 'Minor', expires: '2099-01-01T00:00:00Z' } }),
+]
+mixedOutage.fetchError = 'NWS is unreachable'
+mixedOutage.applyVisible()
+assert.equal(mixedOutage.alertCount, 0)
+assert.equal(mixedOutage.heldExpired, true)
+assert.match(mixedOutage.heroMeta(), /previous alerts have expired/)
+
+const hiddenOnlyOutage = panel()
+hiddenOnlyOutage.filter = Model.parseFilter({})
+hiddenOnlyOutage.incomingAlerts = [
+  Model.normalizeAlert({ properties: { id: 'a', event: 'Flood Advisory', severity: 'Minor', expires: '2000-01-01T00:00:00Z' } }),
+]
+hiddenOnlyOutage.fetchError = 'NWS is unreachable'
+hiddenOnlyOutage.applyVisible()
+assert.equal(hiddenOnlyOutage.alertCount, 0)
+assert.equal(hiddenOnlyOutage.heldExpired, false)
+
+// Abandoning an async-terminating process defers retry instead of dropping it.
+const asyncAbandon = panel()
+Object.defineProperty(asyncAbandon._vm.fetchProc, 'running', { get: () => true, set: () => {} })
+asyncAbandon.fetchInFlight = true
+asyncAbandon.fetchGeneration = 1
+asyncAbandon.abandonFetch()
+assert.equal(asyncAbandon.fetchRetryPending, true)
+assert.equal(asyncAbandon.activeFetchToken, -1)
+assert.equal(asyncAbandon.refreshCalls, 0)
+
+const asyncZoneAbandon = panel()
+let zonePumps = 0
+asyncZoneAbandon.pumpZones = () => { zonePumps++ }
+Object.defineProperty(asyncZoneAbandon._vm.zoneProc, 'running', { get: () => true, set: () => {} })
+asyncZoneAbandon.zoneFetchInFlight = true
+asyncZoneAbandon.zoneFetchUrl = zoneUrl
+asyncZoneAbandon.abandonZoneFetch()
+assert.equal(asyncZoneAbandon.zoneRetryPending, true)
+assert.equal(asyncZoneAbandon.activeZoneToken, -1)
+assert.equal(zonePumps, 0)
+
+// rememberSeen handles Object.prototype keys safely.
+const protoSeen = panel()
+protoSeen.seen = { toString: { at: 50, event: 'Flood Warning', rank: 3, urgency: 2, threat: 0 } }
+protoSeen.rememberSeen('{}')
+assert.equal(Model.seenTime(protoSeen.seen.toString), 50)
+
+// Panel binds map to service mapLat/mapLon/focusRings and avoids polling when outsideCoverage.
+const panelQml = fs.readFileSync(path.join(__dirname, '../Panel.qml'), 'utf8')
+assert.match(panelQml, /userLat:\s*root\.service\.mapLat/)
+assert.match(panelQml, /userLon:\s*root\.service\.mapLon/)
+assert.match(panelQml, /focusRings:\s*root\.service\.focusRings/)
+assert.match(panelQml, /if \(!root\.service\.outsideCoverage\)\s*root\.service\.refresh\(\)/)
+
 console.log('single shared service: ok')

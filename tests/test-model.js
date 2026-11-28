@@ -418,8 +418,81 @@ assert.strictEqual(Model.clampRefreshSeconds(60), 60)
 assert.strictEqual(Model.clampRefreshSeconds("5"), 30)
 assert.strictEqual(Model.clampRefreshSeconds("soon"), 60)
 assert.strictEqual(Model.clampRefreshSeconds(1e12), 86400)
+const refreshField = manifest.barWidget.schema.find(field => field.key === "refreshSeconds")
+assert.strictEqual(refreshField.min, Model.clampRefreshSeconds(1))
+assert.ok(refreshField.max >= refreshField.min && refreshField.max <= Model.clampRefreshSeconds(1e12))
+assert.deepStrictEqual(familyField.defaultValue, [])
 assert.strictEqual(Model.isStale(0, 1e9, 60000), false)
 assert.strictEqual(Model.isStale(1000, 1000 + 210000, 60000), false)
 assert.strictEqual(Model.isStale(1000, 1000 + 210001, 60000), true)
+
+// Null/blank user coordinates must never coerce to (0, 0) in boundsFor.
+const clevelandRing = [[[-81.8, 41.4], [-81.6, 41.4], [-81.6, 41.6], [-81.8, 41.6], [-81.8, 41.4]]]
+const nullUserBounds = Model.boundsFor(clevelandRing, null, null, 0.2)
+assert.ok(nullUserBounds.maxLon < -81, "null coordinates must not pull bounds to longitude 0")
+assert.ok(nullUserBounds.minLat > 41, "null coordinates must not pull bounds to latitude 0")
+const blankPadBounds = Model.boundsFor(clevelandRing, undefined, undefined, null)
+assert.ok(blankPadBounds.maxLon > -81.6, "null pad falls back to default padding")
+assert.ok(Demo.CLEVELAND && isFinite(Demo.CLEVELAND.lat) && isFinite(Demo.CLEVELAND.lon))
+
+// Antimeridian-crossing shapes (e.g. Aleutian Islands) wrap cleanly across +-180.
+const aleutian = [[[179, 51], [-179, 51], [-179, 53], [179, 53], [179, 51]]]
+const aleutianBounds = Model.boundsFor(aleutian, 52, -179.5, 0.2)
+assert.strictEqual(aleutianBounds.wrap, true)
+assert.ok(aleutianBounds.maxLon - aleutianBounds.minLon < 10)
+const aleutianPoint = Model.project(-179.5, 52, aleutianBounds, 40, 20)
+assert.ok(aleutianPoint && aleutianPoint.x > 10 && aleutianPoint.x < 30)
+const aleutianBack = Model.unproject(aleutianPoint.x, aleutianPoint.y, aleutianBounds, 40, 20)
+assert.ok(Math.abs(aleutianBack.lon - (-179.5)) < 0.01)
+assert.ok(Model.rasterCells([aleutian], aleutianBounds, 40, 20).length > 0)
+assert.ok(Model.edgeCells(aleutian, aleutianBounds, 40, 20).length > 0)
+
+// Clipped edgeCells stays bounded when a huge unselected shape overlaps a tiny focused frame.
+const tinyFrame = Model.boundsFor([square(-81.70, 41.50, -81.69, 41.51)], 41.505, -81.695, 0.2)
+const hugeWatch = [square(-90, 35, -75, 48)]
+assert.deepStrictEqual(Model.edgeCells(hugeWatch, tinyFrame, 40, 20), [])
+const crossingEdge = [[[-85, 41.505], [-78, 41.505]]]
+const clippedCells = Model.edgeCells(crossingEdge, tinyFrame, 40, 20)
+assert.ok(clippedCells.length > 0 && clippedCells.length <= 40)
+
+// mapLayers carries urgency so Moderate warnings match bar/panel warning colors.
+const modWarning = Model.normalizeAlert({
+  type: "Feature",
+  geometry: { type: "Polygon", coordinates: [square(-81.8, 41.4, -81.6, 41.6)] },
+  properties: { id: "frz", event: "Freeze Warning", severity: "Moderate", urgency: "Expected" }
+})
+const modWatch = Model.normalizeAlert({
+  type: "Feature",
+  geometry: { type: "Polygon", coordinates: [square(-81.8, 41.4, -81.6, 41.6)] },
+  properties: { id: "wsw", event: "Winter Storm Watch", severity: "Moderate", urgency: "Future" }
+})
+const layers = Model.mapLayers([modWarning, modWatch], "frz")
+assert.strictEqual(layers[0].urgent, true)
+assert.strictEqual(layers[1].urgent, false)
+
+// compareAlerts is reflexive and transitive even when expires is missing.
+assert.strictEqual(Model.compareAlerts(eastern, eastern), 0)
+const expEarly = { rank: 3, urgencyRank: 2, expires: "2026-10-10T22:00:00Z", event: "Z", id: "1" }
+const expLate = { rank: 3, urgencyRank: 2, expires: "2026-10-10T23:00:00Z", event: "A", id: "2" }
+const expNone = { rank: 3, urgencyRank: 2, expires: "", event: "M", id: "3" }
+assert.ok(Model.compareAlerts(expEarly, expLate) < 0)
+assert.ok(Model.compareAlerts(expLate, expNone) < 0)
+assert.ok(Model.compareAlerts(expEarly, expNone) < 0)
+
+// Same-poll overlap of original and escalated alert does not falsely re-notify on later update.
+const overlapSeen = Model.mergeSeen({}, [
+  { id: "torA", event: "Tornado Warning", rank: 4, urgencyRank: 3, threat: 0 },
+  { id: "torB", event: "Tornado Warning", rank: 4, urgencyRank: 3, threat: 3 }
+], 5000)
+const torC = { id: "torC", event: "Tornado Warning", rank: 4, urgencyRank: 3, threat: 3, references: ["torA", "torB"] }
+assert.strictEqual(Model.shouldNotify(torC, overlapSeen, false), false)
+
+// Flood and tsunami icons stay consistent across product variants.
+assert.strictEqual(Model.eventIcon("Lakeshore Flood Warning"), "")
+assert.strictEqual(Model.eventIcon("Coastal Flood Statement"), "")
+assert.strictEqual(Model.eventIcon("Tsunami Watch"), "")
+assert.strictEqual(Model.eventIcon("Tsunami Advisory"), "")
+assert.strictEqual(Model.eventIcon("River Flood Statement"), "")
+assert.strictEqual(Model.eventIcon("Flash Flood Emergency"), "")
 
 console.log("model tests: ok")

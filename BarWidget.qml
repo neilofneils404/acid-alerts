@@ -69,7 +69,7 @@ BarWidget {
   }
 
   function refresh() {
-    if (panelLoader.item && panelLoader.item.refresh) panelLoader.item.refresh()
+    if (root.service) root.service.refresh()
   }
 
   function resolveService() {
@@ -203,6 +203,7 @@ BarWidget {
 
         Text {
           required property string modelData
+          required property int index
           width: stateButton.width
           height: Style.bar.iconSlot
           text: modelData
@@ -212,7 +213,7 @@ BarWidget {
           horizontalAlignment: Text.AlignHCenter
           verticalAlignment: Text.AlignVCenter
           font.family: stateButton.fontFamily
-          font.pixelSize: modelData === "DEMO" ? Style.font.caption : Style.bar.iconFont
+          font.pixelSize: (index === 0 && modelData !== "DEMO") ? Style.bar.iconFont : Style.font.caption
           color: stateButton.active ? stateButton.activeColor : stateButton.foreground
         }
       }
@@ -249,6 +250,7 @@ BarWidget {
 
         Text {
           required property string modelData
+          required property int index
           width: alertButton.width
           height: Style.bar.iconSlot
           text: modelData
@@ -258,7 +260,7 @@ BarWidget {
           horizontalAlignment: Text.AlignHCenter
           verticalAlignment: Text.AlignVCenter
           font.family: alertButton.fontFamily
-          font.pixelSize: modelData === root.barIcon ? Style.bar.iconFont : Style.font.caption
+          font.pixelSize: index === 0 ? Style.bar.iconFont : Style.font.caption
           color: alertButton.active ? alertButton.activeColor : alertButton.foreground
         }
       }

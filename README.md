@@ -34,7 +34,9 @@ omarchy plugin add https://github.com/neilofneils404/acid-alerts.git --enable
 
 Acid Alerts uses the location set by `omarchy-weather-location`. Open the diamond in your bar to review your filters. The default refresh interval is **60 seconds**.
 
-One background service checks NWS and sends notifications for all of your monitors. If you update from 1.1.0 or earlier, run `omarchy restart shell` once so the shell loads it.
+One shell-owned background service checks NWS and sends notifications for all of your monitors. If you update from 1.1.0 or earlier, run `omarchy restart shell` once so the shell loads it.
+
+Use Omarchy's built-in bar. A replacement bar may withhold the service API from third-party widgets. In that case Acid Alerts shows **NO SERVICE**, not a clear-weather mark, and will retry when clicked. It does not create a separate poller or send duplicate desktop notices.
 
 ## See it in action
 
@@ -141,10 +143,26 @@ Brand assets, editable SVG sources, and rendering instructions are documented in
 
 [MIT licensed](LICENSE). Live alert text and geographic data are supplied by the [NWS API](https://www.weather.gov/documentation/services-web-api).
 
-### Omarchy 4.5 runtime check
+### Omarchy runtime checks
 
 Version 1.3.1 fixes ambiguous theme color references with Qt 6.12. On an
 Omarchy development desktop, run `python scripts/smoke-qml.py` to load the
 real widget and demo panel in a hidden, isolated Quickshell instance. It fails
 on undefined colors and other runtime binding errors; no live alerts are fetched.
-Tested on Omarchy 4.5.0-3 / Qt 6.12.0.
+Version 1.3.1 was tested on Omarchy 4.5.0-3 / Qt 6.12.0.
+
+The unreleased modernization candidate has been checked with native Quickshell on
+Omarchy 4.6.3-1 / Qt 6.12.1 and the pinned Omarchy development revision
+`3ea055a040c9dc3ebec37f5dd8cba709b38cd486`. The smoke test covers a shared
+service, a denied replacement-bar service, retry, lazy panel content, and a
+live locale change. `tests/isolated-wayland.qml` is a separate interaction
+fixture for a disposable Wayland compositor (not a live desktop): two bars,
+synthetic demo alerts, and open/close/reopen. The NWS request and alert ranking
+tests remain separate; no actual notices or network requests are sent by the
+QML fixtures.
+
+The plugin's English translation catalog is in `i18n/en.json`; missing language
+strings fall back to English. NWS event names and issued alert text are shown
+as received, while display numbers and dates follow Omarchy's live locale.
+Network-origin text remains plain text in the panel and is additionally bounded
+and neutralized before it reaches shared shell text sinks.

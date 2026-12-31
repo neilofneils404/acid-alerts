@@ -495,4 +495,11 @@ assert.strictEqual(Model.eventIcon("Tsunami Advisory"), "")
 assert.strictEqual(Model.eventIcon("River Flood Statement"), "")
 assert.strictEqual(Model.eventIcon("Flash Flood Emergency"), "")
 
+// A display sink cannot reinterpret markup, character entities, or
+// leading option tokens. Code-point truncation never splits emoji pairs.
+assert.strictEqual(Model.safeSharedText('<img src="file:///tmp/test"> &lt;b&gt;', 200), '‹img src="file:///tmp/test"› ＆lt;b＆gt;')
+assert.strictEqual(Model.safeSharedText('   --exec', 40), '−-exec')
+assert.strictEqual(Model.safeSharedText('🌀🌀🌀🌀', 3), '🌀🌀…')
+assert.strictEqual(Model.safeSharedText('a'.repeat(1000000), 4), 'aaa…')
+
 console.log("model tests: ok")

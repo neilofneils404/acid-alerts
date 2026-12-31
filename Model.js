@@ -570,6 +570,21 @@ function compareAlerts(a, b) {
   return 0
 }
 
+// Shared shell text sinks may support markup or option-like positional
+// arguments. Never pass raw untrusted text to them: visually similar
+// characters cannot become tags or HTML entities, nor a notifier flag.
+function safeSharedText(value, limit) {
+  var text = String(value === undefined || value === null ? "" : value)
+    .replace(/[\x00-\x08\x0B-\x1F\x7F]/g, " ")
+    .replace(/&/g, "＆").replace(/</g, "‹").replace(/>/g, "›")
+    .replace(/^\s+/, "")
+    .replace(/^-/, "−")
+  var cap = Math.max(1, Number(limit) || 100)
+  // Array.from avoids splitting surrogate pairs at the final character.
+  var chars = Array.from(text.slice(0, cap * 2 + 2))
+  return chars.length > cap ? chars.slice(0, cap - 1).join("") + "…" : text
+}
+
 function barLabel(alerts, vertical) {
   if (!alerts || alerts.length === 0) return ""
   var top = alerts[0]
@@ -1374,6 +1389,7 @@ if (typeof module !== "undefined" && module.exports) {
     shortEvent: shortEvent,
     compareAlerts: compareAlerts,
     barLabel: barLabel,
+    safeSharedText: safeSharedText,
     isWarningRank: isWarningRank,
     leadUrgent: leadUrgent,
     eventClass: eventClass,

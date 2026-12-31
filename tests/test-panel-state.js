@@ -4,6 +4,7 @@ const fs = require('node:fs')
 const path = require('node:path')
 const vm = require('node:vm')
 const Model = require('../Model.js')
+const english = require('../i18n/en.json')
 const source = fs.readFileSync(path.join(__dirname, '../Service.qml'), 'utf8')
 const functions = [...source.matchAll(/^  function (\w+)\([^\n]*\) \{[\s\S]*?^  \}/gm)]
 const fixture = fs.readFileSync(path.join(__dirname, 'nws-flood-advisory.json'), 'utf8')
@@ -27,7 +28,7 @@ function panel(options = {}) {
     fetchError: '', fetchInFlight: false, hasSuccessfulFetch: false,
     fetchGeneration: 0, requestGeneration: 0, responseReady: false,
     requestExited: false, requestExitCode: -1, responseBody: '',
-    zoneCache: {}, lastUpdated: '', firstLoad: true,
+    zoneCache: {}, firstLoad: true,
     filter: Model.parseFilter({ showAdvisories: true }),
     refreshCalls: 0, selectedId: '', heldExpired: false,
     seenHydrated: false, notifyWhenReady: false, zoneGeneration: 0, zoneRequestGeneration: 0,
@@ -40,17 +41,34 @@ function panel(options = {}) {
   Object.defineProperties(root, {
     selected: { get: () => root.alerts[root.selectedIndex] || null },
     alertCount: { get: () => root.alerts.length },
+    lastUpdated: { get: () => root.lastSuccessMs > 0 ? root.formatWhen(root.lastSuccessMs, true) : '' },
     filteredOut: { get: () => !root.demoMode && !root.heldExpired && root.incomingAlerts.length > 0 && !root.alerts.length },
   })
   const context = vm.createContext({
     root, Model,
-    Qt: { formatDateTime: () => 'Sep 18 3:00 PM', callLater: fn => fn() },
+    Qt: { locale: code => code, callLater: fn => fn() },
+    Locale: { ShortFormat: 1 },
+    Commons: { I18n: { formatLocale: 'en-US', formatNumber: (n, decimals) => decimals === undefined ? String(n) : Number(n).toFixed(decimals) } },
+    english,
     locationLabel: () => root.location.name,
     notifyNewAlerts: () => {}, persistSeen: () => {},
     fetchProc: { running: false }, zoneProc: { running: false },
     Quickshell: { execDetached: command => root.notices.push(command) },
     seenFile: { setText: text => root.writes.push(text) },
   })
+  vm.runInContext(`
+    String.prototype.arg = function(value) {
+      const places = this.match(/%[1-9]/g) || []
+      if (!places.length) return String(this)
+      return String(this).split(places.sort()[0]).join(value)
+    }
+    const strings = {
+      t: key => { if (typeof english[key] !== 'string') throw new Error('Missing translation: ' + key); return english[key] },
+      tn: (key, n) => english[key][n === 1 ? 'one' : 'other']
+    }
+    Date.prototype.toLocaleString = function(locale, format) { return locale === 'en-US' ? 'Sep 18 3:00 PM' : '18/09 15:00' }
+    Date.prototype.toLocaleTimeString = function(locale, format) { return locale === 'en-US' ? '3:00 PM' : '15:00' }
+  `, context)
   for (const match of functions) {
     vm.runInContext(match[0], context)
     root[match[1]] = context[match[1]]
@@ -542,4 +560,47 @@ assert.match(panelQml, /userLon:\s*root\.service\.mapLon/)
 assert.match(panelQml, /focusRings:\s*root\.service\.focusRings/)
 assert.match(panelQml, /if \(!root\.service\.outsideCoverage\)\s*root\.service\.refresh\(\)/)
 
-console.log('single shared service: ok')
+// Cached timestamp remains locale-reactive after the original successful fetch.
+const localized = panel()
+localized.applyPayload(empty)
+assert.match(localized.footerText(), /last checked Sep 18 3:00 PM/)
+localized._vm.Commons.I18n.formatLocale = 'da-DK'
+assert.match(localized.footerText(), /last checked 18\/09 15:00/)
+assert.equal(localized.formatWhen(new Date().toISOString()), '15:00')
+
+// No replacement bar may instantiate a second private backend. Only the
+// shared host service can create notices, and absence must not mean clear.
+const barQml = fs.readFileSync(path.join(__dirname, '../BarWidget.qml'), 'utf8')
+assert.doesNotMatch(barQml, /setSource\([^\n]*Service\.qml|source:\s*Qt\.resolvedUrl\("Service\.qml"\)|\bService\s*\{/)
+assert.match(barQml, /serviceMissing \? "unavailable" : "checking"/)
+assert.match(barQml, /root.bar !== null && root.sharedService === null && root.serviceAttempts < 10/)
+assert.match(panelQml, /content:\s*PanelKeyCatcher/)
+assert.match(panelQml, /panel\.loadedContentHeight/)
+
+const malicious = panel({ live: true })
+malicious.sendNotice({
+  event: '--image',
+  headline: '<img src="https://example.invalid/tracker">&lt;img&gt;',
+  icon: '!',
+  rank: 3,
+  urgencyRank: 3
+})
+assert.equal(malicious.notices.length, 1)
+const command = malicious.notices[0]
+assert.equal(command[7], '−-image')
+assert.equal(command[8], '‹img src="https://example.invalid/tracker"›＆lt;img＆gt;')
+assert.deepEqual([...command.slice(9)], ['--exec', 'omarchy-shell', 'shell', 'summon', 'neil.acid-alerts', '{}'])
+malicious.sendNotice({ event: 'Tornado Warning', headline: '--exec', icon: '!', rank: 3, urgencyRank: 3 })
+assert.equal(malicious.notices[1][8], '−-exec')
+// Translation key coverage and locale/number formatting are visible in
+// production bindings; live language changes are also in native smoke.
+for (const qml of [barQml, panelQml, source]) {
+  for (const match of qml.matchAll(/strings\.t(?:n)?\("([\w.-]+)"\s*[,)]/g)) {
+    assert.ok(Object.hasOwn(english, match[1]), `Untranslated key: ${match[1]}`)
+  }
+}
+for (const family of Model.familyOptions()) assert.ok(english['family.' + family.id])
+assert.match(barQml, /tooltip:\s*Model\.safeSharedText/)
+assert.equal([...barQml.matchAll(/text:\s*root\.vertical \? "" : Model\.safeSharedText/g)].length, 2)
+
+console.log('single shared service, locale reactivity and presentation safety: ok')

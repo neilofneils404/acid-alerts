@@ -16,6 +16,8 @@ Panel {
   property var service: null
   property bool filtersOpen: false
 
+  Commons.Translations { id: strings; directory: Qt.resolvedUrl("i18n") }
+
   readonly property var barIdentity: hostWidget || root
   readonly property color contentForeground: bar ? bar.foreground : Commons.Color.foreground
   readonly property color contentUrgent: bar ? bar.urgent : Commons.Color.urgent
@@ -32,20 +34,22 @@ Panel {
     return Style.space(128)
   }
 
+  function prepareContent() {
+    var content = panel.ensureContent()
+    if (content) content.resetScroll()
+    return content
+  }
+
   function open() {
-    scroller.contentY = 0
+    root.prepareContent()
     root.controller.show()
     if (root.service) {
       root.service.reloadLocation()
       if (!root.service.outsideCoverage) root.service.refresh()
     }
-    Qt.callLater(function() {
-      if (root.opened) setCenterHoverRevealSuppressed(true)
-    })
   }
 
   function close() {
-    setCenterHoverRevealSuppressed(false)
     root.controller.hide()
   }
 
@@ -62,13 +66,6 @@ Panel {
     if (root.bar && typeof root.bar.switchPanelFrom === "function")
       return root.bar.switchPanelFrom(root.barIdentity, direction)
     return false
-  }
-
-  function setCenterHoverRevealSuppressed(value) {
-    if (root.bar && typeof root.bar.setCenterHoverRevealSuppressed === "function")
-      root.bar.setCenterHoverRevealSuppressed(value)
-    else if (root.bar && "centerHoverRevealSuppressed" in root.bar)
-      root.bar.centerHoverRevealSuppressed = value
   }
 
   function persistSettings(values) {
@@ -108,11 +105,11 @@ Panel {
   function filterSummary() {
     var filter = root.service.filter
     var parts = []
-    if (filter.warnings) parts.push("Warnings")
-    if (filter.watches) parts.push("Watches")
-    if (filter.advisories) parts.push("Advisories")
-    if (filter.families.length > 0) parts.push(String(filter.families.length) + " families")
-    if (parts.length === 0) return "nothing selected"
+    if (filter.warnings) parts.push(strings.t("filters.warnings"))
+    if (filter.watches) parts.push(strings.t("filters.watches"))
+    if (filter.advisories) parts.push(strings.t("filters.advisories"))
+    if (filter.families.length > 0) parts.push(strings.tn("filters.familyCount", filter.families.length).arg(Commons.I18n.formatNumber(filter.families.length)))
+    if (parts.length === 0) return strings.t("filters.nothing")
     return parts.join(" · ")
   }
 
@@ -131,12 +128,14 @@ Panel {
     owner: root.hostWidget || root
     bar: root.bar
     open: root.opened
-    focusTarget: keyCatcher
+    focusTarget: panel.loadedContent
     contentWidth: panel.fittedContentWidth(Style.space(360))
-    contentHeight: panel.fittedContentHeight(content.implicitHeight)
+    contentHeight: panel.fittedContentHeight(panel.loadedContentHeight)
 
-    PanelKeyCatcher {
+    content: PanelKeyCatcher {
       id: keyCatcher
+      implicitHeight: alertColumn.implicitHeight
+      function resetScroll() { scroller.contentY = 0 }
       anchors.fill: parent
       onCloseRequested: root.close()
       onTabRequested: function(direction) { root.switchPanel(direction) }
@@ -164,13 +163,13 @@ Panel {
         id: scroller
         anchors.fill: parent
         contentWidth: width
-        contentHeight: content.implicitHeight
+        contentHeight: alertColumn.implicitHeight
         clip: true
         boundsBehavior: Flickable.StopAtBounds
         interactive: contentHeight > height
 
         Column {
-          id: content
+          id: alertColumn
           width: scroller.width
           spacing: Style.space(10)
 
@@ -245,7 +244,7 @@ Panel {
             text: {
               var caption = root.service.footprintCaption
               if (root.service.alertCount > 1)
-                caption = (caption !== "" ? caption + " · " : "") + "map follows the selected alert"
+                caption = caption !== "" ? strings.t("panel.mapCaption").arg(caption) : strings.t("panel.mapSelected")
               return caption
             }
             color: root.dim
@@ -262,7 +261,7 @@ Panel {
             Rectangle {
               required property var modelData
               required property int index
-              width: content.width
+              width: alertColumn.width
               height: rowText.implicitHeight + Style.space(10)
               color: index === root.service.selectedIndex
                 ? Style.selectedFillFor(root.contentForeground, Commons.Color.accent)
@@ -371,8 +370,8 @@ Panel {
               id: filterToggle
               width: parent.width
               text: root.filtersOpen
-                ? "FILTERS ▾"
-                : "FILTERS ▸  " + root.filterSummary()
+                ? strings.t("filters.open")
+                : (Commons.I18n.rightToLeft ? strings.t("filters.closedRtl") : strings.t("filters.closed")).arg(root.filterSummary())
               color: root.dim
               font.family: root.contentFontFamily
               font.pixelSize: Style.font.caption
@@ -394,7 +393,7 @@ Panel {
 
             Text {
               width: parent.width
-              text: "SHOW"
+              text: strings.t("filters.show")
               color: root.dim
               font.family: root.contentFontFamily
               font.pixelSize: Style.font.caption
@@ -404,8 +403,8 @@ Panel {
 
             Toggle {
               width: parent.width
-              label: "Warnings"
-              description: "Default on. Includes follow-up statements and civil emergencies."
+              label: strings.t("filters.warnings")
+              description: strings.t("filters.warningDescription")
               checked: root.service.filter.warnings
               foreground: root.contentForeground
               fontFamily: root.contentFontFamily
@@ -414,8 +413,8 @@ Panel {
 
             Toggle {
               width: parent.width
-              label: "Watches"
-              description: "Conditions are favorable. Off until you turn them on."
+              label: strings.t("filters.watches")
+              description: strings.t("filters.watchDescription")
               checked: root.service.filter.watches
               foreground: root.contentForeground
               fontFamily: root.contentFontFamily
@@ -424,8 +423,8 @@ Panel {
 
             Toggle {
               width: parent.width
-              label: "Advisories"
-              description: "Fog, heat, SPS, and other lower-tier products."
+              label: strings.t("filters.advisories")
+              description: strings.t("filters.advisoryDescription")
               checked: root.service.filter.advisories
               foreground: root.contentForeground
               fontFamily: root.contentFontFamily
@@ -434,7 +433,7 @@ Panel {
 
             Text {
               width: parent.width
-              text: "ONLY THESE"
+              text: strings.t("filters.onlyThese")
               color: root.dim
               font.family: root.contentFontFamily
               font.pixelSize: Style.font.caption
@@ -445,8 +444,8 @@ Panel {
             Text {
               width: parent.width
               text: root.service.filter.families.length === 0
-                ? "All products in the classes above. Click to limit."
-                : "Limited to the highlighted families."
+                ? strings.t("filters.allProducts")
+                : strings.t("filters.limited")
               color: root.dim
               font.family: root.contentFontFamily
               font.pixelSize: Style.font.caption
@@ -476,7 +475,7 @@ Panel {
                   Text {
                     id: familyLabel
                     anchors.centerIn: parent
-                    text: modelData.label
+                    text: strings.t("family." + modelData.id, modelData.label)
                     color: on ? root.contentAccent : root.contentForeground
                     font.family: root.contentFontFamily
                     font.pixelSize: Style.font.caption

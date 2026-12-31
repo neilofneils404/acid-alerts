@@ -1,6 +1,7 @@
 import QtQuick
 import Quickshell
 import Quickshell.Io
+import qs.Commons as Commons
 import "Model.js" as Model
 import "Demo.js" as Demo
 
@@ -9,6 +10,8 @@ import "Demo.js" as Demo
 Item {
   id: root
   visible: false
+
+  Commons.Translations { id: strings; directory: Qt.resolvedUrl("i18n") }
 
   // Injected by the shell host. Settings are pushed by the bar widget.
   property var shell: null
@@ -34,7 +37,7 @@ Item {
   property int requestExitCode: -1
   property bool seenHydrated: false
   property bool firstLoad: true
-  property string lastUpdated: ""
+  readonly property string lastUpdated: root.lastSuccessMs > 0 ? root.formatWhen(root.lastSuccessMs, true) : ""
   property int demoIndex: 0
   property var zoneAtlas: ({})
   property var zoneCache: ({})
@@ -93,21 +96,22 @@ Item {
   }
   readonly property string barText: {
     if (root.alertCount > 0) return ""
-    if (root.demoMode) return "DEMO"
-    if (!root.located || root.outsideCoverage) return "LOCATION"
-    if (root.fetchError !== "") return "NO DATA"
-    if (root.filteredOut) return String(root.incomingAlerts.length) + " HIDDEN"
+    if (root.demoMode) return strings.t("status.demo")
+    if (!root.located || root.outsideCoverage) return strings.t("bar.location")
+    if (root.fetchError !== "") return strings.t("bar.noData")
+    if (root.filteredOut) return strings.tn("bar.hidden", root.incomingAlerts.length).arg(Commons.I18n.formatNumber(root.incomingAlerts.length))
     return ""
   }
   readonly property string barTooltip: {
     if (root.demoMode)
-      return "Acid Alerts · DEMO · " + (root.demoScene ? root.demoScene.title : "sample alerts")
+      return strings.t("bar.demoTooltip").arg(root.demoScene ? root.demoScene.title : strings.t("bar.sampleAlerts"))
     if (root.alertCount > 0 && root.fetchError === "") {
       var lead = root.alerts[0]
-      var extra = root.alertCount > 1 ? " · " + root.alertCount + " alerts in this area" : ""
-      return "Acid Alerts · " + (lead ? lead.headline : "") + extra
+      return root.alertCount > 1
+        ? strings.tn("bar.multiTooltip", root.alertCount).arg(lead ? lead.headline : "").arg(Commons.I18n.formatNumber(root.alertCount))
+        : strings.t("bar.tooltip").arg(lead ? lead.headline : "")
     }
-    return "Acid Alerts · " + root.heroMeta()
+    return strings.t("bar.tooltip").arg(root.heroMeta())
   }
   readonly property var mapLayers: Model.mapLayers(alerts, selected ? selected.id : "")
   readonly property var focusRings: {
@@ -122,7 +126,14 @@ Item {
     var list = root.alerts
     var current = root.selected
     if (!current || !list) return ""
-    return Model.footprintCaption(current.geometryKind, current.zonesDrawn, current.zoneTotal)
+    if (current.geometryKind === "polygon") return strings.t("map.polygon")
+    if (current.geometryKind === "zone") {
+      var all = Number(current.zoneTotal) || 0
+      var have = Number(current.zonesDrawn) || 0
+      if (all > have && have > 0) return strings.t("map.partial").arg(Commons.I18n.formatNumber(have)).arg(Commons.I18n.formatNumber(all))
+      return strings.t("map.zone")
+    }
+    return strings.t("map.none")
   }
   readonly property int refreshMs: Model.clampRefreshSeconds(setting("refreshSeconds", 60)) * 1000
   readonly property bool demoMode: Demo.demoEnabled(root.settings)
@@ -232,7 +243,6 @@ Item {
     root.zoneGeneration += 1
     root.zoneQueue = []
     root.hasSuccessfulFetch = false
-    root.lastUpdated = ""
     root.fetchError = ""
     root.heldExpired = false
     root.outsideCoverage = false
@@ -281,7 +291,6 @@ Item {
     root.unreadableCount = 0
     root.incomingAlerts = parsed.alerts
     root.applyVisible()
-    root.lastUpdated = "demo"
     root.firstLoad = false
   }
 
@@ -310,7 +319,6 @@ Item {
     root.applyVisible()
     root.hasSuccessfulFetch = true
     root.lastSuccessMs = Date.now()
-    root.lastUpdated = Qt.formatDateTime(new Date(), "MMM d h:mm AP")
     if (root.seenHydrated) {
       notifyNewAlerts(root.alerts)
       root.firstLoad = false
@@ -485,8 +493,8 @@ Item {
       "--app-name", "Acid Alerts",
       "-u", urgency,
       "-g", alert.icon || "󰀦",
-      alert.event,
-      alert.headline,
+      Model.safeSharedText(alert.event, 160),
+      Model.safeSharedText(alert.headline, 600),
       "--exec", "omarchy-shell", "shell", "summon", "neil.acid-alerts", "{}"
     ])
   }
@@ -505,12 +513,13 @@ Item {
     root.selectIndex(next)
   }
 
-  function formatWhen(iso) {
+  function formatWhen(iso, includeDate) {
     if (!iso) return ""
     var date = new Date(iso)
     if (isNaN(date.getTime())) return ""
-    var sameDay = date.toDateString() === (new Date()).toDateString()
-    return Qt.formatDateTime(date, sameDay ? "h:mm AP" : "MMM d h:mm AP")
+    var sameDay = !includeDate && date.toDateString() === (new Date()).toDateString()
+    var locale = Qt.locale(Commons.I18n.formatLocale)
+    return sameDay ? date.toLocaleTimeString(locale, Locale.ShortFormat) : date.toLocaleString(locale, Locale.ShortFormat)
   }
 
   // `ends` is when the hazard is expected to end. `expires` is when this
@@ -520,9 +529,9 @@ Item {
     var ends = root.formatWhen(alert.ends)
     var expires = root.formatWhen(alert.expires)
     if (ends !== "" && expires !== "" && ends !== expires)
-      return "ends " + ends + " · message expires " + expires
-    if (ends !== "") return "ends " + ends
-    if (expires !== "") return "message expires " + expires
+      return strings.t("when.endsAndExpires").arg(ends).arg(expires)
+    if (ends !== "") return strings.t("when.ends").arg(ends)
+    if (expires !== "") return strings.t("when.expires").arg(expires)
     return ""
   }
 
@@ -534,40 +543,56 @@ Item {
   }
 
   function statusHeading() {
-    if (!root.demoMode && !root.located) return "SET A LOCATION"
-    if (!root.demoMode && root.outsideCoverage) return "OUTSIDE NWS COVERAGE"
+    if (!root.demoMode && !root.located) return strings.t("status.setLocation")
+    if (!root.demoMode && root.outsideCoverage) return strings.t("status.outsideCoverage")
     if (root.selected) return root.selected.event.toUpperCase()
-    if (root.demoMode) return "DEMO"
-    if (root.fetchError !== "") return "ALERTS UNAVAILABLE"
-    if (!root.hasSuccessfulFetch) return "CHECKING ALERTS"
-    if (root.fetchInFlight) return "UPDATING ALERTS"
-    return "NO MATCHING ALERTS"
+    if (root.demoMode) return strings.t("status.demo")
+    if (root.fetchError !== "") return strings.t("status.unavailable")
+    if (!root.hasSuccessfulFetch) return strings.t("status.checking")
+    if (root.fetchInFlight) return strings.t("status.updating")
+    return strings.t("status.noMatch")
+  }
+
+  function errorLabel() {
+    // Server-supplied diagnostics remain literal, never translation keys.
+    var keys = {
+      "NWS check did not finish": "error.didNotFinish",
+      "No recent NWS check": "error.noRecent",
+      "Outside NWS coverage": "error.outside",
+      "NWS is unreachable": "error.unreachable",
+      "NWS response exceeds size limit": "error.size",
+      "empty NWS response": "error.empty",
+      "unreadable NWS payload": "error.payload",
+      "unexpected NWS payload": "error.unexpected",
+      "unreadable NWS alert": "error.alert"
+    }
+    return Object.prototype.hasOwnProperty.call(keys, root.fetchError) ? strings.t(keys[root.fetchError]) : root.fetchError
   }
 
   function heroMeta() {
     if (root.demoMode && root.demoScene)
-      return "DEMO · " + root.demoScene.title
-    if (!root.located) return "Set a weather location to watch this place."
+      return strings.t("meta.demo").arg(root.demoScene.title)
+    if (!root.located) return strings.t("meta.setLocation")
     if (root.outsideCoverage)
-      return "NWS alerts cover the United States and its territories. Choose a location there with omarchy-weather-location."
+      return strings.t("meta.outsideCoverage")
     if (root.fetchError !== "") {
       if (root.heldExpired)
-        return root.fetchError + " · previous alerts have expired; current conditions unknown"
+        return strings.t("meta.expired").arg(root.errorLabel())
       if (root.hasSuccessfulFetch && root.alertCount > 0)
-        return root.fetchError + " · showing last known data; current conditions unknown"
-      return root.fetchError + " · current conditions unknown"
+        return strings.t("meta.lastKnown").arg(root.errorLabel())
+      return strings.t("meta.unknown").arg(root.errorLabel())
     }
-    if (!root.hasSuccessfulFetch) return "Waiting for NWS data for " + locationLabel()
+    if (!root.hasSuccessfulFetch) return strings.t("meta.waiting").arg(locationLabel())
     // A routine refresh must not replace what the panel already knows.
     var unread = root.unreadableNote() !== "" ? " · " + root.unreadableNote() : ""
-    if (root.filteredOut) return root.incomingAlerts.length + " in " + locationLabel() + ", hidden by filters" + unread
+    if (root.filteredOut) return strings.t("meta.hidden").arg(Commons.I18n.formatNumber(root.incomingAlerts.length)).arg(locationLabel()) + unread
     if (root.alertCount === 0) {
-      if (root.fetchInFlight) return "Checking NWS for " + locationLabel()
-      return "No alerts match your filters in " + locationLabel() + unread
+      if (root.fetchInFlight) return strings.t("meta.checking").arg(locationLabel())
+      return strings.t("meta.noMatch").arg(locationLabel()) + unread
     }
     var bits = []
     if (root.alertCount > 1)
-      bits.push(String(root.alertCount - 1) + (root.alertCount === 2 ? " other alert" : " other alerts"))
+      bits.push(strings.tn("meta.otherAlerts", root.alertCount - 1).arg(Commons.I18n.formatNumber(root.alertCount - 1)))
     if (root.selected) {
       bits.push(root.selected.severity.toUpperCase())
       if (root.selected.certainty && root.selected.certainty !== "Unknown")
@@ -580,25 +605,25 @@ Item {
 
   function unreadableNote() {
     if (root.unreadableCount <= 0 || root.demoMode) return ""
-    return String(root.unreadableCount) + (root.unreadableCount === 1 ? " alert" : " alerts") + " could not be read"
+    return strings.tn("meta.unreadable", root.unreadableCount).arg(Commons.I18n.formatNumber(root.unreadableCount))
   }
 
   function footerText() {
     if (root.demoMode) {
       var n = root.demoScenes.length
       var here = n === 0 ? 0 : root.demoIndex + 1
-      return "DEMO " + here + "/" + n + " · [ previous  ] next · not a live NWS product"
+      return strings.t("footer.demo").arg(Commons.I18n.formatNumber(here)).arg(Commons.I18n.formatNumber(n))
     }
     if (root.located)
-      return "NWS · " + locationLabel() + (root.lastUpdated !== "" ? " · last checked " + root.lastUpdated : "")
+      return (root.lastUpdated !== "" ? strings.t("footer.checked").arg(locationLabel()).arg(root.lastUpdated) : strings.t("footer.location").arg(locationLabel()))
         + (root.unreadableNote() !== "" ? " · " + root.unreadableNote() : "")
-    return "NWS · set a location with omarchy-weather-location"
+    return strings.t("footer.noLocation")
   }
 
   function locationLabel() {
     if (root.location && root.location.name) return root.location.name
-    if (root.located) return Number(root.location.latitude).toFixed(2) + ", " + Number(root.location.longitude).toFixed(2)
-    return "your area"
+    if (root.located) return strings.t("meta.coordinates").arg(Commons.I18n.formatNumber(root.location.latitude, 2)).arg(Commons.I18n.formatNumber(root.location.longitude, 2))
+    return strings.t("meta.yourArea")
   }
 
   onLocationKeyChanged: root.resetSource()
